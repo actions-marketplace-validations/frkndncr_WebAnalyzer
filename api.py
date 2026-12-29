@@ -1,7 +1,10 @@
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
 from fastapi.responses import PlainTextResponse, JSONResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+import ipaddress
+import hmac
+from starlette.middleware.base import BaseHTTPMiddleware
 import time
 import os
 import json
@@ -22,7 +25,7 @@ except ImportError:
     pass
 
 # WebAnalyzer dependencies
-from utils.utils import save_results_to_json
+from utils.utils import save_results_to_json, validate_domain
 from utils.module_wrapper import execute_modules_safely, ModuleExecutor
 from utils.result_analysis import (
     summarize_security_result,
@@ -143,16 +146,81 @@ for _path, _error in PLUGIN_LOAD_RESULTS:
 app = FastAPI(title="WebAnalyzer API", description="FastAPI Backend for WebAnalyzer React Panel")
 
 # Add CORS so React frontend can fetch
+# --- Optional API-key authentication ---------------------------------------------
+# API_KEYS: comma-separated keys. Unset = open API (self-hosted default, unchanged).
+# When set, every /api/* request needs `X-API-Key: <key>` or `Authorization: Bearer <key>`.
+# CORS preflight, "/" and the interactive docs stay open.
+def _configured_api_keys() -> list:
+    return [k.strip() for k in os.getenv("API_KEYS", "").split(",") if k.strip()]
+
+
+def _key_is_valid(supplied: str, keys: list) -> bool:
+    return any(hmac.compare_digest(supplied.encode(), k.encode()) for k in keys)
+
+
+async def api_key_middleware(request: Request, call_next):
+    keys = _configured_api_keys()
+    if keys and request.method != "OPTIONS" and request.url.path.startswith("/api/"):
+        supplied = request.headers.get("x-api-key", "")
+        auth_header = request.headers.get("authorization", "")
+        if not supplied and auth_header.lower().startswith("bearer "):
+            supplied = auth_header[7:].strip()
+        if not supplied or not _key_is_valid(supplied, keys):
+            return JSONResponse(status_code=401, content={"detail": "Missing or invalid API key."},
+                                headers={"WWW-Authenticate": "Bearer"})
+    return await call_next(request)
+
+
+# Added before CORS so CORS headers are also present on 401 responses.
+app.add_middleware(BaseHTTPMiddleware, dispatch=api_key_middleware)
+
+# CORS_ORIGINS: comma-separated allow-list; defaults to "*" (the API sets no cookies,
+# so credentials are never enabled -- "*" together with credentials is invalid/unsafe).
+_CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
 # Global dictionary to track active scans
 ACTIVE_SCANS = {}
+
+# Resource limits: how many scans may run at once, and how long finished ones stay in memory.
+FINISHED_SCAN_TTL = 3600
+
+
+def _max_concurrent_scans() -> int:
+    try:
+        return max(1, int(os.getenv("MAX_CONCURRENT_SCANS", "3")))
+    except ValueError:
+        return 3
+
+
+def _is_running(state: dict) -> bool:
+    return state.get("current_module") != "Finished"
+
+
+def prune_finished_scans(now: Optional[float] = None) -> None:
+    """Drop finished scans that have been sitting in memory longer than FINISHED_SCAN_TTL."""
+    now = now or time.time()
+    for key, state in list(ACTIVE_SCANS.items()):
+        if not _is_running(state) and now - state.get("finished_at", now) > FINISHED_SCAN_TTL:
+            ACTIVE_SCANS.pop(key, None)
+
+
+def enforce_scan_capacity(domain: str) -> None:
+    """429 when the server is already running its maximum number of scans; 409 for a duplicate."""
+    prune_finished_scans()
+    current = ACTIVE_SCANS.get(domain)
+    if current is not None and _is_running(current):
+        raise HTTPException(status_code=409, detail=f"A scan of {domain} is already running.")
+    running = sum(1 for st in ACTIVE_SCANS.values() if _is_running(st))
+    if running >= _max_concurrent_scans():
+        raise HTTPException(status_code=429, detail=f"Too many scans running ({running}). Try again shortly.",
+                            headers={"Retry-After": "30"})
 
 # Rate Limiting configuration: {ip: [timestamps]}
 RATE_LIMIT_STORE = {}
@@ -168,6 +236,10 @@ async def rate_limit_middleware(request: Request, call_next):
         if client_ip not in RATE_LIMIT_STORE:
             RATE_LIMIT_STORE[client_ip] = []
         
+        # Occasionally drop clients with no recent requests so the store can't grow forever
+        if len(RATE_LIMIT_STORE) > 5000:
+            for ip in [k for k, v in RATE_LIMIT_STORE.items() if not v or now - v[-1] >= RATE_LIMIT_WINDOW]:
+                RATE_LIMIT_STORE.pop(ip, None)
         # Remove timestamps older than the window
         RATE_LIMIT_STORE[client_ip] = [t for t in RATE_LIMIT_STORE[client_ip] if now - t < RATE_LIMIT_WINDOW]
         
@@ -182,9 +254,37 @@ async def rate_limit_middleware(request: Request, call_next):
     response = await call_next(request)
     return response
 
+def safe_domain(value: str) -> str:
+    """Return ``value`` if it is a plain hostname / IP, else raise ValueError.
+
+    Scan targets are used as directory names under ``logs/`` and as dictionary keys,
+    so anything containing path separators or ``..`` must never get that far.
+    """
+    candidate = (value or "").strip().lower().rstrip(".")
+    if validate_domain(candidate):
+        return candidate
+    try:
+        ipaddress.ip_address(candidate)
+        return candidate
+    except ValueError:
+        raise ValueError("Invalid domain: expected a bare hostname such as example.com")
+
+
+def valid_domain_or_400(domain: str) -> str:
+    try:
+        return safe_domain(domain)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 class ScanRequest(BaseModel):
     domain: str
     modules: list[str]
+
+    @field_validator("domain")
+    @classmethod
+    def _check_domain(cls, v):
+        return safe_domain(v)
 
 # Dictionary of modules manually replicated from main.py
 def get_safe_wrapper(module_func):
@@ -195,6 +295,7 @@ def get_safe_wrapper(module_func):
 @app.get("/api/results/{domain}")
 async def get_results(domain: str):
     """Retrieve saved JSON results for a domain (checking local disk first, then MySQL DB fallback)"""
+    domain = valid_domain_or_400(domain)
     res = await asyncio.to_thread(load_results_from_file_or_db, domain)
     if res:
         return res
@@ -203,6 +304,7 @@ async def get_results(domain: str):
 @app.get("/api/status/{domain}")
 async def get_status(domain: str):
     """Retrieve realtime progression status of a scan (checking local disk first, then MySQL DB fallback)"""
+    domain = valid_domain_or_400(domain)
     if domain in ACTIVE_SCANS:
         return ACTIVE_SCANS[domain]
     
@@ -226,6 +328,7 @@ async def start_scan(request: ScanRequest, background_tasks: BackgroundTasks, ht
     modules, skipped = await plan_scan_modules(request.domain, request.modules)
     if not modules:
         raise verification_required(request.domain, skipped)
+    enforce_scan_capacity(request.domain)
 
     ACTIVE_SCANS[request.domain] = {
         "total": len(modules),
@@ -260,17 +363,24 @@ async def run_scan_background(domain: str, selected_modules: list[str], *_unused
         state["completed"] += 1
 
     began = time.time()
-    results = await run_modules(domain, selected_modules, on_start=started, on_done=finished)
+    results = {}
+    try:
+        results = await run_modules(domain, selected_modules, on_start=started, on_done=finished)
 
-    state["current_module"] = "Writing to disk & database..."
-    # Save logic directly to logs/domain/results.json
-    await asyncio.to_thread(save_results_to_json, domain, results)
+        state["current_module"] = "Writing to disk & database..."
+        # Save logic directly to logs/domain/results.json
+        await asyncio.to_thread(save_results_to_json, domain, results)
 
-    # Save logic directly to MySQL database as a permanent backup!
-    await asyncio.to_thread(save_scan_results_to_db, domain, results)
-
-    state["current_module"] = "Finished"
-    executor.cleanup()
+        # Save logic directly to MySQL database as a permanent backup!
+        await asyncio.to_thread(save_scan_results_to_db, domain, results)
+    except Exception as exc:  # noqa: BLE001 - a crashed scan must still free its slot
+        logging.exception("Scan of %s failed", domain)
+        state["error"] = str(exc)
+    finally:
+        # Always mark the scan finished, or a crash would hold a concurrency slot forever.
+        state["finished_at"] = time.time()
+        state["current_module"] = "Finished"
+        executor.cleanup()
     if notify.enabled():
         stats = accumulate_vuln_stats(results, new_vuln_stats())
         report = notify.scan_report(domain, SCAN_CLIENTS.pop(domain, {}), results, stats, time.time() - began)
@@ -499,8 +609,18 @@ class ACSSectionRequest(BaseModel):
     domain: str
     section: str
 
+    @field_validator("domain")
+    @classmethod
+    def _check_domain(cls, v):
+        return safe_domain(v)
+
 class ACSAllRequest(BaseModel):
     domain: str
+
+    @field_validator("domain")
+    @classmethod
+    def _check_domain(cls, v):
+        return safe_domain(v)
 
 ACS_SECTION_TASKS = {}
 
@@ -517,6 +637,7 @@ async def scan_acs_section(request: ACSSectionRequest, background_tasks: Backgro
 @app.get("/api/scan/section/status")
 async def acs_section_status(domain: str, section: str):
     """Check status of a single ACS section scan"""
+    domain = valid_domain_or_400(domain)
     task_key = f"{domain}::{section}"
     if task_key in ACS_SECTION_TASKS:
         return ACS_SECTION_TASKS[task_key]
@@ -535,6 +656,7 @@ async def scan_acs_all(request: ACSAllRequest, background_tasks: BackgroundTasks
 @app.get("/api/scan/acs-all/status")
 async def acs_all_status(domain: str):
     """Check full ACS scan status"""
+    domain = valid_domain_or_400(domain)
     task_key = f"{domain}::acs_full"
     if task_key in ACS_SECTION_TASKS:
         return ACS_SECTION_TASKS[task_key]
@@ -743,6 +865,7 @@ async def get_global_stats():
 async def get_threat_intel(domain: str, background_tasks: BackgroundTasks, http_request: Request,
         force: bool = False, scan: bool = False):
     """Extract comprehensive threat intelligence from all scan modules"""
+    domain = valid_domain_or_400(domain)
     result_path = os.path.join('logs', domain, 'results.json')
     intel = {
         'domain': domain,
@@ -1007,6 +1130,7 @@ async def get_threat_intel(domain: str, background_tasks: BackgroundTasks, http_
 async def get_network_map(domain: str, background_tasks: BackgroundTasks, http_request: Request,
         force: bool = False, scan: bool = False):
     """Retrieve comprehensive network topology data for a domain"""
+    domain = valid_domain_or_400(domain)
     result_path = os.path.join('logs', domain, 'results.json')
     network = {
         'domain': domain,
@@ -1235,6 +1359,7 @@ async def verify_domain(domain: str, http_request: Request):
     Also returns the record to publish. Only DNS is queried; nothing is fetched
     from the domain itself.
     """
+    domain = valid_domain_or_400(domain)
     host = normalize_target(domain)
     if not host:
         raise HTTPException(status_code=400, detail="Enter a valid domain")
@@ -1281,6 +1406,7 @@ async def get_system_health():
 @app.get('/api/export/{domain}/{fmt}')
 async def export_results(domain: str, fmt: str = 'html', client: str = '', author: str = '', title: str = ''):
     """Export scan results in JSON, CSV, or executive HTML/PDF report format with database fallback"""
+    domain = valid_domain_or_400(domain)
     fmt_lower = fmt.lower()
     data = await asyncio.to_thread(load_results_from_file_or_db, domain)
     if not data:

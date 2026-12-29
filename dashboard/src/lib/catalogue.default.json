@@ -141,6 +141,27 @@
       "active": false
     },
     {
+      "name": "Frontend Hardening",
+      "description": "SRI, mixed content, insecure forms and tabnabbing on the home page",
+      "group": "security",
+      "weight": "light",
+      "active": false
+    },
+    {
+      "name": "CSP Analysis",
+      "description": "Whether the Content-Security-Policy really blocks script injection",
+      "group": "security",
+      "weight": "light",
+      "active": false
+    },
+    {
+      "name": "Subdomain Certificates",
+      "description": "Expiring or untrusted certificates on subdomains seen in CT logs",
+      "group": "security",
+      "weight": "heavy",
+      "active": false
+    },
+    {
       "name": "TLS Health",
       "description": "Certificate expiry and trust, key strength, legacy protocols",
       "group": "security",
@@ -150,6 +171,13 @@
     {
       "name": "Cookies & CORS",
       "description": "Cookie flags and cross-origin policy",
+      "group": "security",
+      "weight": "light",
+      "active": false
+    },
+    {
+      "name": "Source Map Exposure",
+      "description": "Production JavaScript source maps that reveal the original code",
       "group": "security",
       "weight": "light",
       "active": false
@@ -165,6 +193,20 @@
       "name": "JS Library Vulnerabilities",
       "description": "Known CVEs in the JavaScript libraries a page loads (OSV)",
       "group": "security",
+      "weight": "light",
+      "active": false
+    },
+    {
+      "name": "Robots & Sitemap",
+      "description": "robots.txt rules that point at sensitive areas, and sitemap size",
+      "group": "recon",
+      "weight": "light",
+      "active": false
+    },
+    {
+      "name": "Favicon Fingerprint",
+      "description": "Shodan favicon hash to find related hosts and identify products",
+      "group": "recon",
       "weight": "light",
       "active": false
     },
@@ -193,6 +235,13 @@
       "name": "DNS Zone Transfer",
       "description": "Open AXFR zone transfers on the nameservers",
       "group": "offensive",
+      "weight": "light",
+      "active": true
+    },
+    {
+      "name": "GraphQL Exposure",
+      "description": "GraphQL endpoints, introspection and exposed GraphQL IDEs",
+      "group": "security",
       "weight": "light",
       "active": true
     }
@@ -240,14 +289,21 @@
       "Security.txt",
       "Email Security",
       "DNS Health",
+      "Frontend Hardening",
+      "CSP Analysis",
+      "Subdomain Certificates",
       "TLS Health",
       "Cookies & CORS",
+      "Source Map Exposure",
       "Privacy & Trackers",
       "JS Library Vulnerabilities",
+      "Robots & Sitemap",
+      "Favicon Fingerprint",
       "HTTP Methods & Redirects",
       "Exposed Files",
       "Cloud Storage",
-      "DNS Zone Transfer"
+      "DNS Zone Transfer",
+      "GraphQL Exposure"
     ]
   }
 }

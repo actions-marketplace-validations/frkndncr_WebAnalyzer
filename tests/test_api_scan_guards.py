@@ -18,6 +18,14 @@ PUBLIC = "example.org"
 READ_ENDPOINTS = ["/api/network-map/{d}", "/api/threat-intel/{d}"]
 
 
+@pytest.fixture(autouse=True)
+def fresh_rate_limit():
+    """The API's global per-IP limiter (60/min) is shared by every TestClient call in this file."""
+    api.RATE_LIMIT_STORE.clear()
+    yield
+    api.RATE_LIMIT_STORE.clear()
+
+
 @pytest.fixture
 def client(monkeypatch):
     """A client with the scan runner replaced by a spy and no stored results."""
@@ -32,6 +40,7 @@ def client(monkeypatch):
     monkeypatch.setattr(api, "load_results_from_file_or_db", lambda d: None)
     monkeypatch.setattr(api, "_SCAN_RATE_LIMITER", RateLimiter(max_requests=100, window_seconds=60))
     api.ACTIVE_SCANS.clear()
+    api.RATE_LIMIT_STORE.clear()            # the global per-IP limiter would otherwise carry over between tests
     c = TestClient(api.app)
     c.started = started
     c.runs = runs
@@ -312,3 +321,67 @@ def test_a_module_dropped_into_the_registry_shows_up_everywhere(client, monkeypa
     finally:
         registry.unregister("Contributed")
 
+
+
+# --- path traversal / CORS hardening ---------------------------------------
+
+def test_scan_rejects_path_traversal_domains(client):
+    for bad in ("../../tmp/evil", "a/b.com", "..", "x.com/../../y", "bad domain.com"):
+        r = client.post("/api/scan", json={"domain": bad, "modules": ["DNS Records"]})
+        assert r.status_code == 422, bad
+
+
+def test_path_param_endpoints_reject_bad_domain(client):
+    assert client.get("/api/results/..").status_code in (400, 404)
+    assert client.get("/api/results/bad domain").status_code == 400
+
+
+def test_save_results_refuses_unsafe_domain(tmp_path):
+    from utils.utils import save_results_to_json
+    with pytest.raises(ValueError):
+        save_results_to_json("../escape", {}, output_dir=str(tmp_path / "logs"))
+    assert not (tmp_path / "escape").exists()
+
+
+def test_cors_does_not_allow_credentials(client):
+    r = client.options("/api/modules", headers={"Origin": "https://x.example", "Access-Control-Request-Method": "GET"})
+    assert r.headers.get("access-control-allow-credentials") != "true"
+
+
+# --- API keys and scan capacity --------------------------------------------
+
+def test_api_is_open_without_api_keys(client, monkeypatch):
+    monkeypatch.delenv("API_KEYS", raising=False)
+    assert client.get("/api/modules").status_code == 200
+
+
+def test_api_keys_protect_api_routes(client, monkeypatch):
+    monkeypatch.setenv("API_KEYS", "secret-one, secret-two")
+    assert client.get("/api/modules").status_code == 401
+    assert client.get("/api/modules", headers={"X-API-Key": "nope"}).status_code == 401
+    assert client.get("/api/modules", headers={"X-API-Key": "secret-two"}).status_code == 200
+    assert client.get("/api/modules", headers={"Authorization": "Bearer secret-one"}).status_code == 200
+    # the landing route and CORS preflight stay open
+    assert client.get("/").status_code == 200
+    pre = client.options("/api/modules", headers={"Origin": "https://x.example", "Access-Control-Request-Method": "GET"})
+    assert pre.status_code == 200
+
+
+def test_scan_capacity_and_duplicates(client, monkeypatch):
+    monkeypatch.setenv("MAX_CONCURRENT_SCANS", "1")
+    ok = client.post("/api/scan", json={"domain": PUBLIC, "modules": ["DNS Records"]})
+    assert ok.status_code == 200          # the spy runner never finishes it, so it stays "running"
+    dup = client.post("/api/scan", json={"domain": PUBLIC, "modules": ["DNS Records"]})
+    assert dup.status_code == 409
+    other = client.post("/api/scan", json={"domain": "example.net", "modules": ["DNS Records"]})
+    assert other.status_code == 429 and "Retry-After" in other.headers
+
+
+def test_finished_scans_are_pruned():
+    api.ACTIVE_SCANS.clear()
+    api.ACTIVE_SCANS["old.example"] = {"current_module": "Finished", "finished_at": 0}
+    api.ACTIVE_SCANS["new.example"] = {"current_module": "Finished", "finished_at": 10_000}
+    api.ACTIVE_SCANS["busy.example"] = {"current_module": "DNS Records"}
+    api.prune_finished_scans(now=10_000 + 60)
+    assert set(api.ACTIVE_SCANS) == {"new.example", "busy.example"}
+    api.ACTIVE_SCANS.clear()

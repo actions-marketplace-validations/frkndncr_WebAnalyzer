@@ -1,5 +1,48 @@
 # Changelog
 
+## [3.11.0] - 2026-12-14
+
+### Added
+- **Source Map Exposure:** finds production `.map` files (via `sourceMappingURL`, the `SourceMap` header or `<script>.map`) and reports how many original source files they reveal; medium when the full source code is included. Inline source maps are reported too. Only the site's own scripts are requested.
+- **GraphQL Exposure** (active): finds GraphQL endpoints on common paths, reports enabled introspection (with type count and whether mutations exist) and exposed GraphiQL / Playground / Apollo Sandbox IDEs.
+- **Robots & Sitemap:** lists `robots.txt` rules, flags the ones that point at admin, backup, staging, debug or API areas, and counts sitemap URLs.
+- **Favicon Fingerprint:** the Shodan favicon hash (`http.favicon.hash:<n>`) for finding related hosts and origins behind CDNs; recognises known default icons.
+- **Exposed Files:** 11 more checks - `.env.local` / `.env.production`, `.svn/wc.db`, `.npmrc` tokens, `.aws/credentials`, private SSH keys, `docker-compose.yml`, `web.config`, Laravel and WordPress debug logs, ELMAH. Every hit is still confirmed by the file's content.
+
+### Changed
+- README leads with what the tool finds, a 30-second try-it, sample findings and the current dashboard.
+
+## [3.10.0] - 2026-12-08
+
+### Security
+- **Path traversal fixed:** a scan target such as `../../x` was used as a directory name under `logs/`. Scan bodies are now validated as plain hostnames/IPs, path-parameter endpoints return 400 for anything else, and `save_results_to_json` refuses unsafe names.
+- **CORS:** credentials are no longer enabled together with a wildcard origin; allowed origins are configurable via `CORS_ORIGINS` (comma-separated) and methods are limited to GET/POST/OPTIONS.
+- The API rate-limit store now evicts idle clients instead of growing without bound.
+
+### Changed - finding quality
+- **Missing security headers** are no longer all "critical" with "add the header". Each known header now has a realistic severity (a missing CSP or HSTS is medium, X-Frame-Options/Referrer-Policy/Permissions-Policy low, the deprecated X-XSS-Protection info), a plain explanation of what it protects against, a concrete fix with an example value, and the scanned URL as its location. The wording lives in `utils/header_advice.py`; the dashboard uses a generated copy (`python scripts/export_header_advice.py`). The Advanced Content Scanner, Web Technologies score and Security Analysis findings all use it.
+- Other Security Analysis findings (information disclosure, CORS, dangerous methods, TLS) now also report the scanned URL.
+- **Fewer false positives:** Web Technologies no longer reports Bootstrap/Tailwind/Bulma from substrings such as `arrow` or `has-text-align`, "Mixed Content" from XML namespaces and ordinary links, or "debug mode"/"SQL errors" from ordinary prose; the API scanner's SSRF check ignores payloads that are merely reflected in the page.
+- **Scoring:** a missing header was charged twice in the Web Technologies score, and a missing cookie analysis counted as insecure cookies; both fixed.
+
+### Security
+- Advanced Content Scanner: the code context stored with a secret finding contained the raw key (and neighbouring keys). All secrets are now masked there.
+
+### Tests
+- The Advanced Content Scanner's patterns, taint tracker, WAF detector and finding records now live in `modules/acs/` (the scanner file went from 2,570 to 1,900 lines); imports from `modules.advanced_content_scanner` keep working.
+- Characterization tests for the three largest modules (Advanced Content Scanner, API security scanner, Web Technologies) so they can be split into smaller files without changing behaviour.
+
+### Added
+- **API keys:** set `API_KEYS` to require `X-API-Key` / `Authorization: Bearer` on every `/api/*` route (unset keeps the open default). The dashboard sends `VITE_API_KEY` when built with it.
+- **Scan limits:** `MAX_CONCURRENT_SCANS` (default 3) answers 429 with `Retry-After` when the server is busy, a duplicate scan of the same domain answers 409, finished scans are dropped from memory after an hour, and a crashed scan no longer holds its slot.
+- **`webanalyzer watch`:** re-scans on an interval, stores each run, diffs against the previous one and sends Telegram/Slack/webhook notifications only for new findings (`--notify-min`, `--interval`, `--state`, `--max-runs`).
+- **CSP Analysis** module: `unsafe-inline`/`unsafe-eval`, wildcard and scheme sources, missing `object-src`/`base-uri`/`frame-ancestors`, report-only policies.
+- **Subdomain Certificates** module: expired, expiring or untrusted certificates on subdomains seen in certificate-transparency logs (internal hosts are never contacted).
+- **Frontend Hardening** module: third-party scripts/styles without Subresource Integrity, mixed content, forms posting over HTTP, and `target=_blank` links without `rel=noopener`.
+
+### Removed
+- Unused `langdetect` dependency, the stray `webanalyzer_socket.py`, committed `.idea/` files and the grader-generated `TODO.md`/`CHECKUP.md`. `README.TR.MD` is now `README.TR.md`.
+
 ## [3.9.0] - 2026-10-18
 
 ### Changed

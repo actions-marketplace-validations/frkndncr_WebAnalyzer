@@ -2,11 +2,11 @@
 
 # WebAnalyzer
 
-### The open-source reconnaissance dashboard
+### Find what's exposed on your domain — and exactly how to fix it
 
-**Run 28 recon & security modules against a domain from one interface — then turn the results into a shareable report.**
+**Open-source attack-surface scanner: 35 modules, findings with real severity, a fix and a location, plus monitoring that only pings you about what's new.**
 
-WebAnalyzer bridges passive OSINT enumeration and active vulnerability assessment, wraps it in a real dashboard, and gives you an executive report at the end. Built for penetration testers, bug bounty hunters, and security researchers.
+CLI · GitHub Action (SARIF) · self-hosted dashboard · HTML/PDF report — MIT licensed.
 
 [![Version](https://img.shields.io/pypi/v/webanalyzer-security?color=blue)](https://pypi.org/project/webanalyzer-security/)
 [![Python](https://img.shields.io/badge/python-3.8+-green?logo=python&logoColor=white)](https://www.python.org/)
@@ -17,20 +17,51 @@ WebAnalyzer bridges passive OSINT enumeration and active vulnerability assessmen
 
 **[🖥️ Live Dashboard](https://webanalyzer.c4softwarestudio.com/) · [⚡ API & Docs](https://webanalyzer-api.onrender.com/docs) · [📝 Deep-dive Article](https://medium.com/@frkndncr/webanalyzer-next-gen-domain-reconnaissance-vulnerability-scanner-94fe899a64d1)**
 
-<img src="docs/assets/demo.gif" alt="WebAnalyzer scanning a domain: pick modules, watch results arrive, read the findings" width="820" />
+<img src="docs/assets/dashboard_overview.png" alt="WebAnalyzer dashboard overview: average score, findings by severity and recent scans" width="820" />
 
 </div>
 
 ---
 
+## Try it in 30 seconds
+
+```bash
+pip install webanalyzer-security
+webanalyzer scan example.com --passive
+```
+
+```text
+example.com  score 71/100 (C)  findings 3 [critical 0 high 0 medium 2 low 1 info 0]
+  MEDIUM   Missing security header: Content-Security-Policy  (Security Analysis)
+  MEDIUM   Missing security header: Strict-Transport-Security  (Security Analysis)
+  LOW      Missing security header: X-Content-Type-Options  (Security Analysis)
+```
+
+Every finding comes with what it means, how to fix it and where — not just a red label:
+
+```text
+MEDIUM  Missing security header: Content-Security-Policy
+What it means  CSP is the strongest browser-side defence against XSS. Its absence does not
+               make the site vulnerable by itself; it removes the safety net.
+How to fix     Start with Content-Security-Policy-Report-Only, then enforce. Avoid 'unsafe-inline'.
+               Example: Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'
+Where          https://example.com/
+```
+
+## Three ways to use it
+
+| | Command | What you get |
+|---|---|---|
+| 🔍 **Audit a domain** | `webanalyzer scan example.com -f html -o report.html` | A client-ready report with severities, fixes and locations |
+| 🚦 **Gate your CI** | `uses: frkndncr/WebAnalyzer@v3` with `fail-on: high` | Findings in GitHub's Security tab (SARIF) and a failed build above the severity you choose; `--baseline` in the CLI fails only on new findings |
+| 🔔 **Monitor continuously** | `webanalyzer watch example.com --passive` | A daily re-scan and a Slack / Telegram / webhook ping only when something **new** appears — an expiring certificate on a forgotten subdomain, an exposed `.env`, a weakened DMARC |
+
 ## Why WebAnalyzer?
 
-Most reconnaissance tooling is a pile of separate CLIs you glue together yourself. WebAnalyzer takes the opposite approach:
-
-- **🎛️ One interface, many tools.** WHOIS, DNS, subdomains, WAF fingerprinting, SSL/TLS, CloudFlare origin unmasking, port scanning, content & secret scanning, API testing — selectable per scan, from a CLI *or* a web dashboard.
-- **📊 A dashboard, not just logs.** A React command center visualizes scores, findings, network maps, threat intel and attack paths in real time — with results persisted to MySQL so nothing is lost between sessions.
-- **📄 Reports you can hand over.** Every scan can be exported as JSON, CSV, or a styled executive HTML/PDF security report with remediation advice.
-- **🛡️ Built to survive real targets.** User-agent rotation, adaptive rate-limit backoff, proxy hooks and WAF-aware pacing keep scans running against protected infrastructure.
+- **🎯 Findings you can act on.** Severity is calibrated (a missing header is not "critical"), every finding has a concrete fix with an example value and a location, secrets are always masked, and known false positives are tested away.
+- **🎛️ One tool instead of ten.** WHOIS, DNS, subdomains, email security (SPF/DKIM/DMARC/MTA-STS), TLS, CSP, exposed files and source maps, GraphQL introspection, cloud buckets, JS secrets and vulnerable libraries, API testing — selectable per scan.
+- **📊 A dashboard, not just logs.** A React command center with scores, findings, network maps and attack paths; `docker compose up -d` and it's running.
+- **🧩 Easy to extend.** Each module is one Python file with a decorator — see [`docs/WRITING_A_MODULE.md`](docs/WRITING_A_MODULE.md).
 
 > WebAnalyzer doesn't try to out-scan `nuclei` or `amass` — it gives you a cohesive **interface and reporting layer** on top of proven reconnaissance techniques.
 
@@ -74,6 +105,8 @@ cd dashboard && npm install && npm run dev   # http://localhost:5173
 
 The database is optional for single scans (results also persist to `logs/<domain>/results.json`). To enable durable storage, set `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` — the schema auto-initializes on first connect.
 
+> **Running it on a server?** Set `API_KEYS` to require an API key on every `/api/*` call, `CORS_ORIGINS` to the dashboard's origin and `MAX_CONCURRENT_SCANS` to what the machine can handle (see [`.env.example`](.env.example)).
+>
 > **Hosting a public instance?** Set `DEMO_MODE=true` to rate-limit scan requests per client and refuse internal/private/reserved targets (SSRF protection). It's off by default so self-hosted users can scan their own infrastructure. See [`.env.example`](.env.example).
 >
 > In demo mode the **intrusive modules** (Nmap, active content testing, subdomain-takeover and origin probing, exposed-file, cloud-bucket and zone-transfer checks) only run on domains whose owner has proven control by publishing a DNS TXT record (`_webanalyzer.<domain>`, shown by the dashboard or `GET /api/verify/<domain>`). Passive modules (WHOIS, DNS, headers, certificates, archive lookups, ...) stay open to everyone, so a public instance can't be used to port-scan or attack third parties.
@@ -83,7 +116,7 @@ The database is optional for single scans (results also persist to `logs/<domain
 ## What it does
 
 <div align="center">
-<img src="docs/assets/dashboard_ui_mockup.png" alt="WebAnalyzer analysis view" width="820" />
+<img src="docs/assets/demo.gif" alt="WebAnalyzer scanning a domain: pick modules, watch results arrive, read the findings" width="820" />
 </div>
 
 ### Analysis modules
@@ -118,6 +151,13 @@ The database is optional for single scans (results also persist to `logs/<domain
 | **Exposed Files** | `.git`, `.env`, backups, phpinfo, actuator, debug consoles | 🔴 |
 | **Cloud Storage** | Publicly listable S3 / GCS buckets named after the domain | 🔴 |
 | **DNS Zone Transfer** | Open AXFR on the domain's nameservers | 🔴 |
+| **CSP Analysis** | Whether the Content-Security-Policy really blocks script injection | 🟢 |
+| **Frontend Hardening** | Third-party scripts without SRI, mixed content, forms over HTTP, tabnabbing | 🟢 |
+| **Subdomain Certificates** | Expired / expiring / untrusted certificates on subdomains from CT logs | 🟡 |
+| **Source Map Exposure** | Production `.map` files that hand out the original JavaScript source | 🟢 |
+| **GraphQL Exposure** | GraphQL endpoints, enabled introspection, exposed GraphiQL / Playground | 🔴 |
+| **Robots & Sitemap** | `robots.txt` rules pointing at admin/backup/staging areas, sitemap size | 🟢 |
+| **Favicon Fingerprint** | Shodan favicon hash to find related hosts and the origin behind a CDN | 🟢 |
 
 Plus an **Attack Path Planner** that chains findings into a logical exploit roadmap. See [`docs/Modules.md`](docs/Modules.md) for details.
 
@@ -137,6 +177,7 @@ webanalyzer scan example.com --passive -f html -o report.html --client "Acme Cor
 # only alert on what is new since the last scan
 webanalyzer scan example.com -f json -o today.json --baseline last.json --fail-on high
 webanalyzer diff last.json today.json -f markdown
+webanalyzer watch example.com --passive --interval 86400   # re-scan daily, notify (Slack/Telegram/webhook) on NEW findings only
 ```
 
 Output as `text`, `json`, `jsonl`, **SARIF** (GitHub Code Scanning), `markdown` or a printable `html` report; exit code `1` when a finding reaches `--fail-on`, so a scan can gate a pipeline. There is also a [**GitHub Action**](https://github.com/marketplace/actions/webanalyzer-security-scan):
@@ -166,6 +207,8 @@ python bulk_scan.py --stats 1                                           # monito
 
 - **Origin IP unmasking** — historical DNS records, subdomain leakage, and SSL SAN validation to find the real IP behind CloudFlare.
 - **Secrets & JS analysis** — Shannon-entropy secret hunting with a 40+ pattern registry, plus taint tracking of `location.search`/`.hash` → `innerHTML`/`eval` DOM-XSS flows.
+- **Findings you can act on** — every finding says what it means, how bad it really is (no "critical" for a missing header), how to fix it with an example, and where. Secrets are always masked.
+- **Continuous monitoring** — `webanalyzer watch` re-scans on a schedule and notifies Slack/Telegram/webhooks only about *new* findings.
 - **Heuristic API detection** — distinguishes real JSON/XML endpoints from HTML-in-404 noise via headers, server stack and response structure.
 - **Evasion** — session/user-agent rotation, adaptive HTTP 429 backoff, and WAF-aware pacing. See [`docs/Features.md`](docs/Features.md).
 
@@ -182,7 +225,7 @@ graph LR
     API[FastAPI backend - api.py]
     ENG[Module engine + bulk processor]
     DB[(MySQL)]
-    MODS[28 analysis modules]
+    MODS[35 analysis modules]
 
     CLI --> ENG
     UI --> API --> ENG --> MODS
@@ -228,7 +271,7 @@ cd dashboard && npm install && npm run lint
 - [Features](docs/Features.md)
 - [Modules](docs/Modules.md)
 - [Advanced Content Scanner deep-dive](docs/detailed-documentation/advanced_content_scanner)
-- [Changelog](CHANGELOG.md) · [Türkçe README](README.TR.MD)
+- [Changelog](CHANGELOG.md) · [Türkçe README](README.TR.md)
 
 ---
 
